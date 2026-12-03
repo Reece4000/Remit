@@ -314,10 +314,12 @@ def test_each_module_keeps_the_fields_the_others_wrote(kernel: Kernel) -> None:
 
     bought = buy(kernel, product, version=1, days=5, supplier=supplier.id, code="LAV-9")
     assert (bought.id, bought.version, bought.lead_time_days) == (product.id, 2, 5)
-    renamed = RenameProduct(product_id=product.id, version=2, name="English lavender")
-    kernel.execute(renamed, actor=CLERK)
     kernel.execute(Keep(product_id=product.id, keep="chilled"), actor=CLERK)
-    buy(kernel, product, version=4, days=7, supplier=supplier.id, code="LAV-9")
+    buy(kernel, product, version=3, days=7, supplier=supplier.id, code="LAV-9")
+    # The owner writes last: setting buying rewrites every buying field, so a write
+    # before it that lost them would not show.
+    renamed = RenameProduct(product_id=product.id, version=4, name="English lavender")
+    kernel.execute(renamed, actor=CLERK)
 
     held = whole(kernel, product.id)
     assert held["name"] == "English lavender"
@@ -331,9 +333,9 @@ def test_each_module_keeps_the_fields_the_others_wrote(kernel: Kernel) -> None:
     assert [change.action for change in history] == [
         "stores.list_product",
         "buying.set_buying",
-        "stores.rename_product",
         "cellar.keep",
         "buying.set_buying",
+        "stores.rename_product",
     ]
 
 

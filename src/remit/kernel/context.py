@@ -344,8 +344,7 @@ class Context(Reader):
         if not isinstance(held, Extension):
             return self._write(self._revise(held, changes))
         extension = self._revise(held, changes)
-        name = self._registry.extension_name(type(extension))
-        self._require_owner(self._registry.extension_owner(type(extension)).name, f"write {name}")
+        self._require_extension_owner(type(extension))
         self._require_referenced(extension, self._registry.document_name(type(document)))
         key = (type(document), document.id)
         own = extension.model_dump(mode="json", include=set(added(type(extension))))
@@ -465,6 +464,11 @@ class Context(Reader):
                 f"{self.module} cannot {action}: it belongs to {owner}, so only {owner}'s "
                 f"own code can do that; execute one of {owner}'s commands instead"
             )
+
+    def _require_extension_owner(self, extension: type[Extension[Any]]) -> None:
+        """Only the module that declares an extension writes its fields."""
+        name = self._registry.extension_name(extension)
+        self._require_owner(self._registry.extension_owner(extension).name, f"write {name}")
 
     def _require_erased(self, document: Document) -> None:
         extensions = self._registry.extensions(type(document))

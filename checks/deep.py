@@ -10,9 +10,9 @@ It also repeats the concurrency tests, because a race that passes once proves no
 
 import contextlib
 import functools
-import os
+import io
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from decimal import Context as DecimalContext
@@ -28,6 +28,8 @@ from remit.access import commands as access
 from remit.kernel import (
     Change,
     Changes,
+    Command,
+    CommandSpec,
     Document,
     Money,
     kernel,
@@ -47,6 +49,8 @@ from remit.server import app, auth
 KERNEL = ["tests/test_kernel.py"]
 MONEY = ["tests/test_money.py"]
 MODULES = ["tests/test_modules.py"]
+EXTENSIONS = ["tests/test_extensions.py"]
+MOVES = ["tests/test_moves.py"]
 LEDGER = ["tests/test_ledger.py", "tests/test_ledger_properties.py"]
 STANDARD = ["tests/test_parties.py", "tests/test_items.py"]
 PERSONAL = ["tests/test_personal.py", "tests/test_parties.py"]
@@ -63,6 +67,8 @@ real_movements = books.movements
 real_order = module.installation_order
 real_unit = postgres.PostgresStore.unit
 real_audit = postgres._PostgresUnit.audit  # pyright: ignore[reportPrivateUsage]
+real_hold = Context._hold  # pyright: ignore[reportPrivateUsage]
+real_acting_on = Context._acting_on  # pyright: ignore[reportPrivateUsage]
 real_required = auth._required  # pyright: ignore[reportPrivateUsage]
 real_sign_in = app._sign_in  # pyright: ignore[reportPrivateUsage]
 
@@ -73,6 +79,22 @@ def ignoring_version(self: Context, kind: type[Document], id: object, **_: objec
 
 def dependents_first(modules: Any) -> tuple[Any, ...]:
     return tuple(reversed(real_order(modules)))
+
+
+def without_extensions(self: Context, document: Document) -> Document:
+    # A write of the document itself starts from none of its extensions' fields; a write of
+    # an extension has already set them, and keeps them.
+    self._extended.setdefault((type(document), document.id), {})  # pyright: ignore[reportPrivateUsage]
+    return real_hold(self, document)
+
+
+@contextlib.contextmanager
+def outermost_command(self: Context, spec: CommandSpec, command: Command[Any]) -> Iterator[None]:
+    if self._acting:  # pyright: ignore[reportPrivateUsage]
+        yield
+        return
+    with real_acting_on(self, spec, command):
+        yield
 
 
 @dataclass(frozen=True)
@@ -273,6 +295,26 @@ MUTATIONS = [
         swap(Context, "_require_owner", nothing),
     ),
     Mutation(
+        "a module writes the fields another module adds to a document",
+        EXTENSIONS,
+        swap(Context, "_require_extension_owner", nothing),
+    ),
+    Mutation(
+        "writing a document loses the fields other modules added to it",
+        EXTENSIONS,
+        swap(Context, "_hold", without_extensions),
+    ),
+    Mutation(
+        "commands move documents through transitions they do not declare",
+        MOVES,
+        swap(Context, "_require_declared", nothing),
+    ),
+    Mutation(
+        "a command run by another is held to that command's declaration, not its own",
+        MOVES,
+        swap(Context, "_acting_on", outermost_command),
+    ),
+    Mutation(
         "text no store can keep reaches the store",
         KERNEL,
         swap(kernel, "unstorable", nothing),
@@ -350,16 +392,24 @@ MUTATIONS = [
 ]
 
 
-def passes(tests: Sequence[str]) -> bool:
-    """Run tests quietly in this process, stopping at the first failure."""
+def passes(tests: Sequence[str], *, expected: bool = False) -> bool:
+    """Run tests quietly in this process, stopping at the first failure.
+
+    A run expected to pass that fails prints what failed: it may not fail the next time.
+    """
     arguments = [
-        *("-q", "-x", "--tb=no", "--no-header", "-p", "no:cacheprovider"),
+        *("-q", "-x", "--no-header", "-p", "no:cacheprovider"),
+        "--tb=short" if expected else "--tb=no",
         # Running pytest again in one process re-imports its plugins; that is expected here.
         *("-W", "ignore::pytest.PytestAssertRewriteWarning"),
         *tests,
     ]
-    with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet):
-        return pytest.main(arguments) == 0
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        passed = pytest.main(arguments) == 0
+    if expected and not passed:
+        print(output.getvalue())
+    return passed
 
 
 def main() -> int:
@@ -367,22 +417,10 @@ def main() -> int:
     settings.register_profile("deep", database=None, phases=[Phase.explicit, Phase.generate])
     settings.load_profile("deep")
 
-    everything = [
-        *KERNEL,
-        *MONEY,
-        *MODULES,
-        *LEDGER,
-        *STANDARD,
-        *PERSONAL,
-        *READS,
-        *CHANGES,
-        *ACCESS,
-        *API,
-        *SERVER,
-        *RACES,
-    ]
-    if not passes(list(dict.fromkeys(everything))):
-        print("FAILED    the tests do not pass before anything is broken; run ./check first")
+    # A mutation is caught when its tests fail, so each of them must pass beforehand.
+    guards = dict.fromkeys(test for mutation in MUTATIONS for test in mutation.guarded_by)
+    if not passes([*guards], expected=True):
+        print("FAILED    the tests do not pass before anything is broken")
         return 1
     print("ok        the tests pass before anything is broken")
 
@@ -393,7 +431,7 @@ def main() -> int:
         survived += not caught
         print(f"{'caught  ' if caught else 'SURVIVED'}  {mutation.breaks}")
 
-    failed_runs = sum(not passes(RACES) for _ in range(RACE_RUNS))
+    failed_runs = sum(not passes(RACES, expected=True) for _ in range(RACE_RUNS))
     print(
         f"{'FAILED' if failed_runs else 'ok    '}    "
         f"concurrency tests: {RACE_RUNS - failed_runs} of {RACE_RUNS} runs passed"

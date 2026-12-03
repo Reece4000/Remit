@@ -438,8 +438,8 @@ seconds however many unknown keys are sent. Providers on plain http are refused 
 | A migration, once applied, never changes | Each is recorded with a digest, and install refuses one that differs | Migrations edited after they were applied |
 | Every store refuses the same things | Shared field types refuse unprintable text, and every commit is checked for text PostgreSQL cannot store | The kernel's tests, run against both stores |
 
-`./check --deep` goes one step further: it breaks the framework in forty ways, one at a
-time, and confirms the tests fail for each.
+`./check --deep` goes one step further: it breaks the framework in forty-three ways, one at
+a time, and confirms the tests fail for each.
 
 Some things are trusted rather than checked, because modules are code you choose to
 install:
